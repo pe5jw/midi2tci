@@ -1,0 +1,55 @@
+{
+    "port_number": 0,
+    "port_name": null,
+    "tci_address": "192.168.8.141:40001",
+    "indicators": "default",
+    "init_sequence": [],
+    "connect_sequence": [],
+    "disconnect_sequence": [],
+    "mappings": [
+        {
+            "type": "vfo",
+            "channel": 0,
+            "key": 65,
+            "trx": 0,
+            "vfo": "VFOA",
+            "options": {
+                "control": "encoder",
+                "step": "100",
+                "speed": "static"
+            }
+        },
+        {
+            "type": "mox",
+            "channel": 0,
+            "key": 67,
+            "trx": 0,
+            "options": {
+                "trigger": "cc",
+                "momentary": "true"
+            }
+        },
+        {
+            "type": "volume",
+            "channel": 0,
+            "key": 3,
+            "options": {
+                "control": "poti"
+            }
+        },
+        {
+            "type": "drive",
+            "channel": 0,
+            "key": 4,
+            "trx": 0,
+            "options": {
+                "control": "poti"
+            }
+        },
+        {
+            "type": "mute",
+            "channel": 0,
+            "key": 5
+        }
+    ]
+}

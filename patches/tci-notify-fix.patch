@@ -1,0 +1,103 @@
+diff --git a/client/notify.go b/client/notify.go
+index 5f144c8..53a0fc2 100644
+--- a/client/notify.go
++++ b/client/notify.go
+@@ -203,6 +203,12 @@ func (n *notifier) handleIncomingMessage(msg Message) {
+ 		err = n.emitRXNFEnable(msg)
+ 	case "tx_frequency":
+ 		err = n.emitTXFrequency(msg)
++	case "tx_forward_power":
++		err = n.emitTXForwardPower(msg)
++	case "tx_alc":
++		err = n.emitTXALC(msg)
++	case "swr":
++		err = n.emitSWR(msg)
+ 	default:
+ 		log.Printf("unknown incoming message: %v", msg)
+ 	}
+@@ -1704,11 +1710,23 @@ type TXFrequencyListener interface {
+ }
+ 
+ func (n *notifier) emitTXFrequency(msg Message) error {
+-	trx, err := msg.ToInt(0)
+-	if err != nil {
+-		return err
++	// ExpertSDR sends tx_frequency with one argument (frequency only, no trx).
++	// The TCI 1.6 spec defines two arguments (trx, frequency).
++	// We handle both formats for compatibility.
++	var trx, frequency int
++	var err error
++	if len(msg.Args()) == 1 {
++		// ExpertSDR format: tx_frequency:<freq>;
++		trx = 0
++		frequency, err = msg.ToInt(0)
++	} else {
++		// TCI 1.6 spec format: tx_frequency:<trx>,<freq>;
++		trx, err = msg.ToInt(0)
++		if err != nil {
++			return err
++		}
++		frequency, err = msg.ToInt(1)
+ 	}
+-	frequency, err := msg.ToInt(1)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -1793,3 +1811,57 @@ func (n *notifier) emitTXChrono(msg BinaryMessage) {
+ 		}
+ 	}
+ }
++
++// TXForwardPowerListener is notified when ExpertSDR reports the TX forward power in watts.
++type TXForwardPowerListener interface {
++	SetTXForwardPower(watts float64)
++}
++
++func (n *notifier) emitTXForwardPower(msg Message) error {
++	watts, err := msg.ToFloat(0)
++	if err != nil {
++		return nil // silently ignore malformed messages
++	}
++	for _, l := range n.listeners {
++		if listener, ok := l.(TXForwardPowerListener); ok {
++			listener.SetTXForwardPower(watts)
++		}
++	}
++	return nil
++}
++
++// TXALCListener is notified when ExpertSDR reports the TX ALC level.
++type TXALCListener interface {
++	SetTXALC(level int)
++}
++
++func (n *notifier) emitTXALC(msg Message) error {
++	level, err := msg.ToInt(0)
++	if err != nil {
++		return nil
++	}
++	for _, l := range n.listeners {
++		if listener, ok := l.(TXALCListener); ok {
++			listener.SetTXALC(level)
++		}
++	}
++	return nil
++}
++
++// SWRListener is notified when ExpertSDR reports the standing wave ratio.
++type SWRListener interface {
++	SetSWR(ratio float64)
++}
++
++func (n *notifier) emitSWR(msg Message) error {
++	ratio, err := msg.ToFloat(0)
++	if err != nil {
++		return nil
++	}
++	for _, l := range n.listeners {
++		if listener, ok := l.(SWRListener); ok {
++			listener.SetSWR(ratio)
++		}
++	}
++	return nil
++}
