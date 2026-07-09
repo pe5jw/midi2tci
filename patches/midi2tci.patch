@@ -1,0 +1,1192 @@
+diff --git a/cmd/learn.go b/cmd/learn.go
+new file mode 100644
+index 0000000..e1191eb
+--- /dev/null
++++ b/cmd/learn.go
+@@ -0,0 +1,304 @@
++package cmd
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"log"
++	"os"
++	"os/signal"
++	"sort"
++	"strings"
++	"time"
++
++	"github.com/spf13/cobra"
++	"gitlab.com/gomidi/midi"
++	"gitlab.com/gomidi/midi/reader"
++	driver "gitlab.com/gomidi/rtmididrv"
++
++	"github.com/ftl/midi2tci/pkg/cfg"
++	"github.com/ftl/midi2tci/pkg/ctrl"
++	"github.com/ftl/midi2tci/pkg/learn"
++)
++
++var learnCmd = &cobra.Command{
++	Use:   "learn",
++	Short: "Interactively add MIDI mappings to a configuration file",
++	Long: `Learn mode listens for MIDI input on the selected port.
++Move or press a single control, then press Enter.
++You will be asked which TCI function to assign to it.
++The mapping is appended (or updated) in the config file and you can continue
++with the next control. Press Ctrl-C or type "done" to exit.`,
++	Run: runLearn,
++}
++
++var learnFlags = struct {
++	portNumber int
++	portName   string
++	configFile string
++}{}
++
++func init() {
++	learnCmd.Flags().IntVar(&learnFlags.portNumber, "portNumber", -1, "MIDI port number (use list to find)")
++	learnCmd.Flags().StringVar(&learnFlags.portName, "portName", "", "MIDI port name (use list to find)")
++	learnCmd.Flags().StringVar(&learnFlags.configFile, "config", "./config.json", "configuration file to update")
++	rootCmd.AddCommand(learnCmd)
++}
++
++func runLearn(_ *cobra.Command, _ []string) {
++	ctx, done := signal.NotifyContext(context.Background(), os.Interrupt)
++	defer done()
++
++	config, err := cfg.ReadFile(learnFlags.configFile)
++	if err != nil {
++		log.Printf("No existing config found, starting fresh: %v", err)
++		config = cfg.Configuration{}
++	} else {
++		log.Printf("Loaded %s (%d existing mappings)", learnFlags.configFile, len(config.Mappings))
++	}
++
++	portNumber := learnFlags.portNumber
++	portName := learnFlags.portName
++	if portName == "" && portNumber < 0 {
++		portNumber = config.PortNumber
++		portName = config.PortName
++	}
++
++	drv, err := driver.New()
++	if err != nil {
++		log.Fatal(err)
++	}
++	defer drv.Close()
++
++	in, err := midi.OpenIn(drv, portNumber, portName)
++	if err != nil {
++		log.Fatalf("Cannot open MIDI input: %v", err)
++	}
++	defer in.Close()
++
++	log.Printf("Listening on %s", in)
++
++	// KEY FIX: one persistent reader for the entire session.
++	// Previous version created a new reader per iteration, causing
++	// "listener already set" error on the second learn cycle.
++	eventCh := make(chan learn.Event, 256)
++
++	rd := reader.New(
++		reader.NoLogger(),
++		reader.NoteOn(func(_ *reader.Position, ch, key, vel uint8) {
++			select {
++			case eventCh <- learn.Event{Kind: learn.NoteOnEvent, Channel: ch, Key: int8(key), Value: int(vel)}:
++			default:
++			}
++		}),
++		reader.ControlChange(func(_ *reader.Position, ch, controller, value uint8) {
++			select {
++			case eventCh <- learn.Event{Kind: learn.ControlChangeEvent, Channel: ch, Key: int8(controller), Value: int(value)}:
++			default:
++			}
++		}),
++		reader.Pitchbend(func(_ *reader.Position, ch uint8, value int16) {
++			select {
++			case eventCh <- learn.Event{Kind: learn.PitchbendEvent, Channel: ch, Key: -1, Value: int(value)}:
++			default:
++			}
++		}),
++	)
++	if err := rd.ListenTo(in); err != nil {
++		log.Fatalf("Cannot start MIDI reader: %v", err)
++	}
++
++	stdin := bufio.NewReader(os.Stdin)
++	knownTypes := sortedMappingTypes()
++
++	fmt.Println()
++	fmt.Println("===============================================")
++	fmt.Println("  midi2tci learn mode - move a control, press Enter")
++	fmt.Println("  Type 'done' to quit, 'list' to show mapping types")
++	fmt.Println("===============================================")
++	fmt.Println()
++
++	for {
++		drainEventChannel(eventCh)
++
++		fmt.Print(">  Move/press a control, then press Enter: ")
++		entryCh := make(chan string, 1)
++		go func() {
++			line, _ := stdin.ReadString('\n')
++			entryCh <- strings.TrimSpace(line)
++		}()
++
++		var line string
++		select {
++		case <-ctx.Done():
++			fmt.Println("\nInterrupted.")
++			saveAndExit(learnFlags.configFile, config)
++			return
++		case line = <-entryCh:
++		}
++
++		var events []learn.Event
++		drainTimer := time.NewTimer(50 * time.Millisecond)
++	collect:
++		for {
++			select {
++			case e := <-eventCh:
++				events = append(events, e)
++				drainTimer.Reset(50 * time.Millisecond)
++			case <-drainTimer.C:
++				break collect
++			}
++		}
++
++		switch strings.ToLower(line) {
++		case "done", "quit", "exit":
++			saveAndExit(learnFlags.configFile, config)
++			return
++		case "list":
++			fmt.Println("Known mapping types:", strings.Join(knownTypes, ", "))
++			fmt.Println()
++			continue
++		}
++
++		if len(events) == 0 {
++			fmt.Println("  No MIDI events captured. Make sure the controller is on the right port.")
++			fmt.Println()
++			continue
++		}
++
++		suggestion, err := learn.Detect(events)
++		if err != nil {
++			fmt.Printf("  Could not classify control: %v\n\n", err)
++			continue
++		}
++
++		controlLabel := map[ctrl.ControlType]string{
++			ctrl.ButtonControl:  "button",
++			ctrl.PotiControl:    "poti (absolute knob)",
++			ctrl.EncoderControl: "encoder (relative knob)",
++		}[suggestion.Control]
++		fmt.Printf("  Detected: channel=%d, key=%d -> %s\n", suggestion.Key.Channel, suggestion.Key.Key, controlLabel)
++
++		fmt.Print("  Assign to (mapping type, Enter to skip): ")
++		typeCh := make(chan string, 1)
++		go func() {
++			line, _ := stdin.ReadString('\n')
++			typeCh <- strings.TrimSpace(line)
++		}()
++
++		var mappingTypeStr string
++		select {
++		case <-ctx.Done():
++			saveAndExit(learnFlags.configFile, config)
++			return
++		case mappingTypeStr = <-typeCh:
++		}
++
++		if mappingTypeStr == "" {
++			fmt.Println("  Skipped.")
++			fmt.Println()
++			continue
++		}
++		if mappingTypeStr == "list" {
++			fmt.Println("Known mapping types:", strings.Join(knownTypes, ", "))
++			fmt.Println()
++			continue
++		}
++
++		mappingType := ctrl.MappingType(strings.ToLower(mappingTypeStr))
++		if _, ok := ctrl.Factories[mappingType]; !ok {
++			fmt.Printf("  Unknown type %q. Type 'list' to see valid options.\n\n", mappingType)
++			continue
++		}
++
++		m := suggestion.Mapping(mappingType)
++		m.TRX = askIntIfNeeded(stdin, ctx, "  TRX number (0 for first radio, Enter for 0): ", 0)
++
++		if needsVFO(mappingType) {
++			fmt.Print("  VFO (VFOA/VFOB, Enter for VFOA): ")
++			vfoCh := make(chan string, 1)
++			go func() {
++				l, _ := stdin.ReadString('\n')
++				vfoCh <- strings.TrimSpace(l)
++			}()
++			select {
++			case <-ctx.Done():
++				saveAndExit(learnFlags.configFile, config)
++				return
++			case v := <-vfoCh:
++				if v == "" {
++					v = "VFOA"
++				}
++				m.VFO = strings.ToUpper(v)
++			}
++		}
++
++		config, _ = learn.Upsert(config, m)
++		if err := cfg.WriteFile(learnFlags.configFile, config); err != nil {
++			fmt.Printf("  Warning: could not save config: %v\n", err)
++		} else {
++			fmt.Printf("  OK  Saved %q -> %s (channel=%d, key=%d)\n",
++				mappingType, controlLabel, m.Channel, m.Key)
++		}
++		fmt.Println()
++	}
++}
++
++func drainEventChannel(ch chan learn.Event) {
++	for {
++		select {
++		case <-ch:
++		default:
++			return
++		}
++	}
++}
++
++func saveAndExit(filename string, config cfg.Configuration) {
++	if err := cfg.WriteFile(filename, config); err != nil {
++		log.Printf("Could not save config: %v", err)
++	} else {
++		log.Printf("Config saved to %s (%d mappings)", filename, len(config.Mappings))
++	}
++}
++
++func sortedMappingTypes() []string {
++	types := make([]string, 0, len(ctrl.Factories))
++	for t := range ctrl.Factories {
++		types = append(types, string(t))
++	}
++	sort.Strings(types)
++	return types
++}
++
++func needsVFO(t ctrl.MappingType) bool {
++	switch t {
++	case ctrl.VFOMapping, ctrl.RXVolumeMapping, ctrl.RXBalanceMapping,
++		ctrl.MixerMapping, ctrl.SetRXVolumeMapping, ctrl.SetRXBalanceMapping,
++		ctrl.SetMixerMapping, ctrl.SyncVFOFrequencyMapping:
++		return true
++	}
++	return false
++}
++
++func askIntIfNeeded(r *bufio.Reader, ctx context.Context, prompt string, defaultVal int) int {
++	fmt.Print(prompt)
++	ch := make(chan string, 1)
++	go func() {
++		l, _ := r.ReadString('\n')
++		ch <- strings.TrimSpace(l)
++	}()
++	select {
++	case <-ctx.Done():
++		return defaultVal
++	case s := <-ch:
++		if s == "" {
++			return defaultVal
++		}
++		var v int
++		if _, err := fmt.Sscanf(s, "%d", &v); err != nil {
++			return defaultVal
++		}
++		return v
++	}
++}
+diff --git a/cmd/root.go b/cmd/root.go
+index 3ed7dd4..74766eb 100644
+--- a/cmd/root.go
++++ b/cmd/root.go
+@@ -22,7 +22,9 @@ import (
+ 	"github.com/ftl/midi2tci/pkg/ctrl"
+ )
+ 
+-var version string = "develop"
++// Version - override at build time with:
++//   go build -ldflags "-X github.com/ftl/midi2tci/cmd.version=v0.1.2" .
++var version string = "v0.1.1"
+ 
+ var rootCmd = &cobra.Command{
+ 	Use:   "midi2tci",
+@@ -100,29 +102,36 @@ func run(_ *cobra.Command, _ []string) {
+ 	}
+ 	defer drv.Close()
+ 
+-	// setup the outgoing MIDI communication
+-	djControlOut, err := midi.OpenOut(drv, portNumber, portName)
+-	if err != nil {
+-		log.Fatal(err)
+-	}
+-	log.Printf("Opened %s successfully for writing", djControlOut)
+-	wr := writer.New(djControlOut)
+-
+-	if len(config.InitSequence) > 0 {
+-		log.Print("MIDI init sequence")
+-		err = SendRawMidiSequence(wr, config.InitSequence)
++	// When disable_midi_out is true, skip opening the MIDI output port entirely
++	// and use a no-op LED controller. This avoids the Windows GS Wavetable Synth
++	// being (mis)selected as output on setups where the controller has no LEDs
++	// - no more "note played on PTT" surprise.
++	var wr writer.ChannelWriter
++	var ledController LEDController
++	if config.DisableMidiOut {
++		log.Print("MIDI output disabled by configuration (disable_midi_out: true)")
++		ledController = &noopLED{}
++	} else {
++		djControlOut, err := midi.OpenOut(drv, portNumber, portName)
+ 		if err != nil {
+ 			log.Fatal(err)
+ 		}
+-	}
++		log.Printf("Opened %s successfully for writing", djControlOut)
++		wr = writer.New(djControlOut)
+ 
+-	// use the configured LED controller
+-	var ledController LEDController
+-	switch strings.ToLower(config.Indicators) {
+-	case "pl-1":
+-		ledController = NewPL1LED(wr)
+-	default:
+-		ledController = NewSimpleLED(wr)
++		if len(config.InitSequence) > 0 {
++			log.Print("MIDI init sequence")
++			if err := SendRawMidiSequence(wr, config.InitSequence); err != nil {
++				log.Fatal(err)
++			}
++		}
++
++		switch strings.ToLower(config.Indicators) {
++		case "pl-1":
++			ledController = NewPL1LED(wr)
++		default:
++			ledController = NewSimpleLED(wr)
++		}
+ 	}
+ 	defer ledController.Close()
+ 
+@@ -151,7 +160,16 @@ func run(_ *cobra.Command, _ []string) {
+ 		switch controlType {
+ 		case ctrl.ButtonControl:
+ 			button := controller.(Button)
+-			buttons[mapping.MidiKey()] = button
++			trigger := strings.ToLower(mapping.Options["trigger"])
++			momentary := mapping.Options["momentary"] == "true" || mapping.Options["momentary"] == "1"
++			switch {
++			case trigger == "cc":
++				ccButtons[mapping.MidiKey()] = button
++			case momentary:
++				momentaryButtons[mapping.MidiKey()] = button
++			default:
++				buttons[mapping.MidiKey()] = button
++			}
+ 		case ctrl.PotiControl:
+ 			poti := controller.(ValueControl)
+ 			defer poti.Close()
+@@ -173,20 +191,36 @@ func run(_ *cobra.Command, _ []string) {
+ 	rd := reader.New(
+ 		reader.NoLogger(),
+ 		reader.NoteOn(func(_ *reader.Position, channel, key, velocity uint8) {
+-			button, ok := buttons[ctrl.MidiKey{Channel: channel, Key: int8(key)}]
+-			if ok {
+-				button.Pressed()
++			midiKey := ctrl.MidiKey{Channel: channel, Key: int8(key)}
++			if b, ok := momentaryButtons[midiKey]; ok {
++				b.Pressed()
++				return
++			}
++			if b, ok := buttons[midiKey]; ok {
++				b.Pressed()
++			}
++		}),
++		reader.NoteOff(func(_ *reader.Position, channel, key, velocity uint8) {
++			midiKey := ctrl.MidiKey{Channel: channel, Key: int8(key)}
++			if b, ok := momentaryButtons[midiKey]; ok {
++				b.Released()
+ 			}
+ 		}),
+ 		reader.ControlChange(func(_ *reader.Position, channel, controller, value uint8) {
+ 			midiKey := ctrl.MidiKey{Channel: channel, Key: int8(controller)}
+-			encoder, ok := encoders[midiKey]
+-			if ok {
++			if b, ok := ccButtons[midiKey]; ok {
++				if value > 0 {
++					b.Pressed()
++				} else {
++					b.Released()
++				}
++				return
++			}
++			if enc, ok := encoders[midiKey]; ok {
+ 				delta := int(value) - int(0x40)
+-				encoder.Changed(delta)
++				enc.Changed(delta)
+ 			}
+-			poti, ok := potis[midiKey]
+-			if ok {
++			if poti, ok := potis[midiKey]; ok {
+ 				poti.Changed(int(value))
+ 			}
+ 		}),
+@@ -274,6 +308,9 @@ func (l *connectionListener) Connected(connected bool) {
+ }
+ 
+ func SendRawMidiSequence(w writer.ChannelWriter, sequence [][]byte) error {
++	if w == nil || len(sequence) == 0 {
++		return nil
++	}
+ 	messages := make([]midi.Message, len(sequence))
+ 	for i, raw := range sequence {
+ 		messages[i] = NewRawMessage(raw)
+@@ -303,6 +340,15 @@ type LEDController interface {
+ 	Close()
+ }
+ 
++// noopLED is used when the MIDI output is disabled. It swallows all LED
++// updates without doing anything.
++type noopLED struct{}
++
++func (n *noopLED) SetOn(ctrl.MidiKey, bool)       {}
++func (n *noopLED) SetFlashing(ctrl.MidiKey, bool) {}
++func (n *noopLED) SetValue(ctrl.MidiKey, uint8)   {}
++func (n *noopLED) Close()                          {}
++
+ func NewSimpleLED(w writer.ChannelWriter) *SimpleLED {
+ 	result := &SimpleLED{
+ 		w:        w,
+@@ -425,6 +471,7 @@ func (c *PL1LED) SetValue(key ctrl.MidiKey, value uint8) {
+ 
+ type Button interface {
+ 	Pressed()
++	Released()
+ }
+ 
+ type ValueControl interface {
+@@ -433,7 +480,15 @@ type ValueControl interface {
+ }
+ 
+ var (
+-	buttons  map[ctrl.MidiKey]Button       = make(map[ctrl.MidiKey]Button)
++	// buttons: NoteOn triggers Pressed(), NoteOff is ignored (toggle behaviour)
++	buttons map[ctrl.MidiKey]Button = make(map[ctrl.MidiKey]Button)
++
++	// momentaryButtons: NoteOn -> Pressed(), NoteOff -> Released() (PTT behaviour)
++	momentaryButtons map[ctrl.MidiKey]Button = make(map[ctrl.MidiKey]Button)
++
++	// ccButtons: ControlChange value>0 -> Pressed(), value==0 -> Released()
++	ccButtons map[ctrl.MidiKey]Button = make(map[ctrl.MidiKey]Button)
++
+ 	potis    map[ctrl.MidiKey]ValueControl = make(map[ctrl.MidiKey]ValueControl)
+ 	encoders map[ctrl.MidiKey]ValueControl = make(map[ctrl.MidiKey]ValueControl)
+ )
+diff --git a/cmd/version.go b/cmd/version.go
+new file mode 100644
+index 0000000..34553c1
+--- /dev/null
++++ b/cmd/version.go
+@@ -0,0 +1,19 @@
++package cmd
++
++import (
++	"fmt"
++
++	"github.com/spf13/cobra"
++)
++
++var versionCmd = &cobra.Command{
++	Use:   "version",
++	Short: "Toon het versienummer",
++	Run: func(_ *cobra.Command, _ []string) {
++		fmt.Printf("midi2tci %s\n", version)
++	},
++}
++
++func init() {
++	rootCmd.AddCommand(versionCmd)
++}
+diff --git a/pkg/cfg/cfg.go b/pkg/cfg/cfg.go
+index f84ed98..8c50332 100644
+--- a/pkg/cfg/cfg.go
++++ b/pkg/cfg/cfg.go
+@@ -13,6 +13,7 @@ type Configuration struct {
+ 	PortName           string         `json:"port_name,omitempty"`
+ 	TCIAddress         string         `json:"tci_address,omitempty"`
+ 	Indicators         string         `json:"indicators,omitempty"`
++	DisableMidiOut     bool           `json:"disable_midi_out,omitempty"`
+ 	InitSequence       [][]byte       `json:"init_sequence,omitempty"`
+ 	ConnectSequence    [][]byte       `json:"connect_sequence,omitempty"`
+ 	DisconnectSequence [][]byte       `json:"disconnect_sequence,omitempty"`
+@@ -25,22 +26,34 @@ func ReadFile(filename string) (Configuration, error) {
+ 		return Configuration{}, err
+ 	}
+ 	defer f.Close()
+-
+ 	return Read(f)
+ }
+ 
+ func Read(r io.Reader) (Configuration, error) {
+ 	var result Configuration
+-
+ 	bytes, err := io.ReadAll(r)
+ 	if err != nil {
+ 		return Configuration{}, err
+ 	}
++	if err := json.Unmarshal(bytes, &result); err != nil {
++		return Configuration{}, err
++	}
++	return result, nil
++}
+ 
+-	err = json.Unmarshal(bytes, &result)
++// WriteFile writes the configuration as indented JSON to the given file.
++// Used by the learn command to persist newly discovered mappings.
++func WriteFile(filename string, config Configuration) error {
++	f, err := os.Create(filename)
+ 	if err != nil {
+-		return Configuration{}, err
++		return err
+ 	}
++	defer f.Close()
++	return Write(f, config)
++}
+ 
+-	return result, nil
++func Write(w io.Writer, config Configuration) error {
++	enc := json.NewEncoder(w)
++	enc.SetIndent("", "    ")
++	return enc.Encode(config)
+ }
+diff --git a/pkg/ctrl/drive.go b/pkg/ctrl/drive.go
+new file mode 100644
+index 0000000..f998ddb
+--- /dev/null
++++ b/pkg/ctrl/drive.go
+@@ -0,0 +1,49 @@
++package ctrl
++
++import (
++	"log"
++
++	"github.com/ftl/tci/client"
++)
++
++// DriveMapping controls the TX output power ("drive") of the transceiver,
++// expressed as a percentage from 0 to 100. It can be bound to a poti or an
++// encoder, just like the volume controls.
++const DriveMapping MappingType = "drive"
++
++func init() {
++	Factories[DriveMapping] = func(m Mapping, led LED, tciClient *client.Client) (interface{}, ControlType, error) {
++		controlType, stepSize, reverseDirection, dynamicMode, err := m.ValueControlOptions(1)
++		if err != nil {
++			return nil, 0, err
++		}
++		return NewDriveControl(m.MidiKey(), controlType, led, stepSize, reverseDirection, dynamicMode, tciClient), controlType, nil
++	}
++}
++
++// DriveController sets the TX output power (drive) level in percent.
++// *client.Client satisfies this interface.
++type DriveController interface {
++	SetDrive(percent int) error
++}
++
++func NewDriveControl(key MidiKey, controlType ControlType, led LED, stepSize int, reverseDirection bool, dynamicMode bool, controller DriveController) *DriveControl {
++	set := func(v int) {
++		if err := controller.SetDrive(v); err != nil {
++			log.Printf("Cannot change drive: %v", err)
++		}
++	}
++	return &DriveControl{
++		ValueControl: NewValueControl(key, controlType, set, StaticRange{0, 100}, led, stepSize, reverseDirection, dynamicMode),
++	}
++}
++
++type DriveControl struct {
++	ValueControl
++}
++
++// SetDrive implements client.DriveListener so the control follows the drive
++// level reported by the TCI server.
++func (s *DriveControl) SetDrive(percent int) {
++	s.ValueControl.SetActiveValue(percent)
++}
+diff --git a/pkg/ctrl/drive_test.go b/pkg/ctrl/drive_test.go
+new file mode 100644
+index 0000000..8386f3e
+--- /dev/null
++++ b/pkg/ctrl/drive_test.go
+@@ -0,0 +1,47 @@
++package ctrl
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++)
++
++type fakeLED struct {
++	lastValue uint8
++	valueSet  bool
++}
++
++func (l *fakeLED) SetOn(MidiKey, bool)       {}
++func (l *fakeLED) SetFlashing(MidiKey, bool) {}
++func (l *fakeLED) SetValue(_ MidiKey, v uint8) {
++	l.lastValue = v
++	l.valueSet = true
++}
++
++type fakeDriveController struct {
++	lastPercent int
++}
++
++func (c *fakeDriveController) SetDrive(percent int) error {
++	c.lastPercent = percent
++	return nil
++}
++
++func TestDriveFactoryIsRegistered(t *testing.T) {
++	_, ok := Factories[DriveMapping]
++	assert.True(t, ok)
++}
++
++func TestDriveControlImplementsListener(t *testing.T) {
++	var _ interface{ SetDrive(percent int) } = (*DriveControl)(nil)
++}
++
++func TestDriveControlLEDUpdate(t *testing.T) {
++	led := &fakeLED{}
++	control := NewDriveControl(MidiKey{Channel: 1, Key: 7}, PotiControl, led, 1, false, false, &fakeDriveController{})
++	defer control.Close()
++
++	control.SetDrive(50)
++	assert.True(t, led.valueSet)
++	assert.Equal(t, Project(StaticRange{0, 100}, 50), led.lastValue)
++}
+diff --git a/pkg/ctrl/encoder.go b/pkg/ctrl/encoder.go
+index ec6d0bf..25b08eb 100644
+--- a/pkg/ctrl/encoder.go
++++ b/pkg/ctrl/encoder.go
+@@ -66,6 +66,9 @@ func (e *Encoder) start() {
+ 		selectedValue := 0
+ 		accumulatedTurns := 0
+ 		pending := false
++		// initialized becomes true once we receive the actual value from the radio.
++		// Until then, encoder turns are dropped to prevent jumping to 0+delta.
++		initialized := false
+ 
+ 		for {
+ 			select {
+@@ -74,7 +77,7 @@ func (e *Encoder) start() {
+ 					return
+ 				}
+ 				activeValue = value
+-				// log.Printf("encoder active value: %d", activeValue)
++				initialized = true
+ 				if !pending {
+ 					selectedValue = activeValue
+ 				}
+@@ -82,11 +85,20 @@ func (e *Encoder) start() {
+ 				if !valid {
+ 					return
+ 				}
++				if !initialized {
++					// Drop turns until we know the radio's current value.
++					continue
++				}
+ 				// log.Printf("1 turns: %d", turns)
+ 
+ 				amount := e.stepSize
+ 				if e.dynamicMode {
+-					amount += (e.stepSize * int(math.Abs(float64(turns))-1) * 5)
++					// Multiplier 2 (was 5) is less aggressive; matches SDR feel better.
++					extra := int(math.Abs(float64(turns)) - 1)
++					if extra < 0 {
++						extra = 0
++					}
++					amount += e.stepSize * extra * 2
+ 				}
+ 				if turns < 0 {
+ 					turns = -amount
+@@ -101,7 +113,9 @@ func (e *Encoder) start() {
+ 					continue
+ 				}
+ 
+-				nextValue := int(math.Round(float64(activeValue+accumulatedTurns)/float64(e.stepSize))) * e.stepSize
++				// Snap-to-grid rounding removed: it caused unexpected large jumps when
++				// the radio's current frequency was not already a multiple of stepSize.
++				nextValue := activeValue + accumulatedTurns
+ 				nextValue = TrimToRange(e.valueRange, nextValue)
+ 				usedSteps := nextValue - activeValue
+ 
+diff --git a/pkg/ctrl/mox_test.go b/pkg/ctrl/mox_test.go
+new file mode 100644
+index 0000000..adca309
+--- /dev/null
++++ b/pkg/ctrl/mox_test.go
+@@ -0,0 +1,60 @@
++package ctrl
++
++import (
++	"testing"
++
++	"github.com/ftl/tci/client"
++	"github.com/stretchr/testify/assert"
++)
++
++type fakeMOXEnabler struct {
++	state bool
++	calls int
++}
++
++func (f *fakeMOXEnabler) SetTX(_ int, on bool, _ client.SignalSource) error {
++	f.state = on
++	f.calls++
++	return nil
++}
++
++type moxLED struct {
++	flashing bool
++}
++
++func (l *moxLED) SetOn(MidiKey, bool)              {}
++func (l *moxLED) SetFlashing(_ MidiKey, on bool)   { l.flashing = on }
++func (l *moxLED) SetValue(MidiKey, uint8)          {}
++
++func TestMOXTogglePressed(t *testing.T) {
++	e := &fakeMOXEnabler{}
++	b := NewMOXButton(MidiKey{}, 0, &moxLED{}, false, e)
++	b.Pressed()
++	assert.True(t, e.state)
++	b.Pressed()
++	assert.False(t, e.state)
++}
++
++func TestMOXToggleReleasedIsNoop(t *testing.T) {
++	e := &fakeMOXEnabler{}
++	b := NewMOXButton(MidiKey{}, 0, &moxLED{}, false, e)
++	b.Pressed()
++	before := e.calls
++	b.Released()
++	assert.Equal(t, before, e.calls)
++}
++
++func TestMOXMomentaryPressedTurnsOn(t *testing.T) {
++	e := &fakeMOXEnabler{}
++	b := NewMOXButton(MidiKey{}, 0, &moxLED{}, true, e)
++	b.Pressed()
++	assert.True(t, e.state)
++}
++
++func TestMOXMomentaryReleasedTurnsOff(t *testing.T) {
++	e := &fakeMOXEnabler{}
++	b := NewMOXButton(MidiKey{}, 0, &moxLED{}, true, e)
++	b.Pressed()
++	b.Released()
++	assert.False(t, e.state)
++}
+diff --git a/pkg/ctrl/tx.go b/pkg/ctrl/tx.go
+index 7aa046d..cda2a53 100644
+--- a/pkg/ctrl/tx.go
++++ b/pkg/ctrl/tx.go
+@@ -13,42 +13,60 @@ const (
+ 
+ func init() {
+ 	Factories[MOXMapping] = func(m Mapping, led LED, tciClient *client.Client) (interface{}, ControlType, error) {
+-		return NewMOXButton(m.MidiKey(), m.TRX, led, tciClient), ButtonControl, nil
++		momentary := m.Options["momentary"] == "true" || m.Options["momentary"] == "1"
++		return NewMOXButton(m.MidiKey(), m.TRX, led, momentary, tciClient), ButtonControl, nil
+ 	}
+ 	Factories[TuneMapping] = func(m Mapping, led LED, tciClient *client.Client) (interface{}, ControlType, error) {
+ 		return NewTuneButton(m.MidiKey(), m.TRX, led, tciClient), ButtonControl, nil
+ 	}
+ }
+ 
+-func NewMOXButton(key MidiKey, trx int, led LED, enabler MOXEnabler) *MOXButton {
+-	return &MOXButton{
+-		key:     key,
+-		trx:     trx,
+-		led:     led,
+-		enabler: enabler,
+-	}
++type MOXEnabler interface {
++	SetTX(int, bool, client.SignalSource) error
+ }
+ 
+-type MOXButton struct {
+-	key     MidiKey
+-	trx     int
+-	led     LED
+-	enabler MOXEnabler
+-
+-	enabled bool
++// NewMOXButton creates a MOX button. When momentary is true it behaves like a
++// PTT key (press = TX on, release = TX off). Otherwise it toggles TX state.
++func NewMOXButton(key MidiKey, trx int, led LED, momentary bool, enabler MOXEnabler) *MOXButton {
++	return &MOXButton{key: key, trx: trx, led: led, momentary: momentary, enabler: enabler}
+ }
+ 
+-type MOXEnabler interface {
+-	SetTX(int, bool, client.SignalSource) error
++type MOXButton struct {
++	key       MidiKey
++	trx       int
++	led       LED
++	momentary bool
++	enabler   MOXEnabler
++	enabled   bool
+ }
+ 
++// Pressed is called when the button is pressed (NoteOn or CC value > 0).
++// In momentary mode it turns TX on; in toggle mode it flips the local state.
+ func (b *MOXButton) Pressed() {
+-	err := b.enabler.SetTX(b.trx, !b.enabled, client.SignalSourceDefault)
+-	if err != nil {
++	var target bool
++	if b.momentary {
++		target = true
++	} else {
++		b.enabled = !b.enabled
++		target = b.enabled
++	}
++	if err := b.enabler.SetTX(b.trx, target, client.SignalSourceDefault); err != nil {
++		log.Print(err)
++	}
++}
++
++// Released is called when the button is released (NoteOff or CC value == 0).
++// Only active in momentary mode; in toggle mode it is a no-op.
++func (b *MOXButton) Released() {
++	if !b.momentary {
++		return
++	}
++	if err := b.enabler.SetTX(b.trx, false, client.SignalSourceDefault); err != nil {
+ 		log.Print(err)
+ 	}
+ }
+ 
++// SetTX implements the TCI listener so the LED follows the actual TX state.
+ func (b *MOXButton) SetTX(trx int, ptt bool) {
+ 	if trx != b.trx {
+ 		return
+@@ -57,13 +75,14 @@ func (b *MOXButton) SetTX(trx int, ptt bool) {
+ 	b.led.SetFlashing(b.key, ptt)
+ }
+ 
++// --- Tune button ---
++
++type TuneEnabler interface {
++	SetTune(int, bool) error
++}
++
+ func NewTuneButton(key MidiKey, trx int, led LED, enabler TuneEnabler) *TuneButton {
+-	return &TuneButton{
+-		key:     key,
+-		trx:     trx,
+-		led:     led,
+-		enabler: enabler,
+-	}
++	return &TuneButton{key: key, trx: trx, led: led, enabler: enabler}
+ }
+ 
+ type TuneButton struct {
+@@ -71,25 +90,21 @@ type TuneButton struct {
+ 	trx     int
+ 	led     LED
+ 	enabler TuneEnabler
+-
+ 	enabled bool
+ }
+ 
+-type TuneEnabler interface {
+-	SetTune(int, bool) error
+-}
+-
+ func (b *TuneButton) Pressed() {
+-	err := b.enabler.SetTune(b.trx, !b.enabled)
+-	if err != nil {
++	if err := b.enabler.SetTune(b.trx, !b.enabled); err != nil {
+ 		log.Print(err)
+ 	}
+ }
+ 
+-func (b *TuneButton) SetTune(trx int, ptt bool) {
++func (b *TuneButton) Released() {}
++
++func (b *TuneButton) SetTune(trx int, tune bool) {
+ 	if trx != b.trx {
+ 		return
+ 	}
+-	b.enabled = ptt
+-	b.led.SetOn(b.key, ptt)
++	b.enabled = tune
++	b.led.SetOn(b.key, tune)
+ }
+diff --git a/pkg/ctrl/vfo.go b/pkg/ctrl/vfo.go
+index dd2036d..f68c76c 100644
+--- a/pkg/ctrl/vfo.go
++++ b/pkg/ctrl/vfo.go
+@@ -54,15 +54,33 @@ func NewVFOEncoder(trx int, vfo client.VFO, stepSize int, reverseDirection bool,
+ 			reverseDirection,
+ 			dynamicMode,
+ 		),
+-		trx: trx,
+-		vfo: vfo,
++		trx:        trx,
++		vfo:        vfo,
++		controller: controller,
+ 	}
+ }
+ 
+ type VFOEncoder struct {
+ 	*Encoder
+-	trx int
+-	vfo client.VFO
++	trx        int
++	vfo        client.VFO
++	controller VFOFrequencyController
++}
++
++// Connected implements client.ConnectionListener. When the TCI connection
++// is (re)established, we actively query the current VFO frequency so the
++// encoder has a valid starting point. Without this, the first encoder turn
++// would use 0 Hz as the base and jump the radio to a few hundred Hz.
++func (e *VFOEncoder) Connected(connected bool) {
++	if !connected {
++		return
++	}
++	freq, err := e.controller.VFOFrequency(e.trx, e.vfo)
++	if err != nil {
++		log.Printf("Cannot read current %v frequency for TRX %d: %v", e.vfo, e.trx, err)
++		return
++	}
++	e.Encoder.SetActiveValue(freq)
+ }
+ 
+ func (e *VFOEncoder) SetVFOFrequency(trx int, vfo client.VFO, frequency int) {
+@@ -74,4 +92,5 @@ func (e *VFOEncoder) SetVFOFrequency(trx int, vfo client.VFO, frequency int) {
+ 
+ type VFOFrequencyController interface {
+ 	SetVFOFrequency(trx int, vfo client.VFO, frequency int) error
++	VFOFrequency(trx int, vfo client.VFO) (int, error)
+ }
+diff --git a/pkg/learn/learn.go b/pkg/learn/learn.go
+new file mode 100644
+index 0000000..82018c1
+--- /dev/null
++++ b/pkg/learn/learn.go
+@@ -0,0 +1,116 @@
++// Package learn contains the pure, hardware-independent logic behind the
++// "midi2tci learn" command: turning observed MIDI events into mapping
++// suggestions and merging them into a configuration.
++package learn
++
++import (
++	"fmt"
++
++	"github.com/ftl/midi2tci/pkg/cfg"
++	"github.com/ftl/midi2tci/pkg/ctrl"
++)
++
++type EventKind int
++
++const (
++	UnknownEvent EventKind = iota
++	NoteOnEvent
++	ControlChangeEvent
++	PitchbendEvent
++)
++
++// Event is a single observed MIDI message reduced to the fields we need.
++type Event struct {
++	Kind    EventKind
++	Channel byte
++	Key     int8
++	Value   int
++}
++
++func (e Event) MidiKey() ctrl.MidiKey {
++	if e.Kind == PitchbendEvent {
++		return ctrl.MidiKey{Channel: e.Channel, Key: -1}
++	}
++	return ctrl.MidiKey{Channel: e.Channel, Key: e.Key}
++}
++
++type Suggestion struct {
++	Key     ctrl.MidiKey
++	Control ctrl.ControlType
++}
++
++func Detect(events []Event) (Suggestion, error) {
++	if len(events) == 0 {
++		return Suggestion{}, fmt.Errorf("no events observed")
++	}
++	first := events[0]
++	switch first.Kind {
++	case NoteOnEvent:
++		return Suggestion{Key: first.MidiKey(), Control: ctrl.ButtonControl}, nil
++	case PitchbendEvent:
++		return Suggestion{Key: first.MidiKey(), Control: ctrl.PotiControl}, nil
++	case ControlChangeEvent:
++		values := make([]int, 0, len(events))
++		for _, e := range events {
++			if e.Kind == ControlChangeEvent {
++				values = append(values, e.Value)
++			}
++		}
++		return Suggestion{Key: first.MidiKey(), Control: ClassifyValueControl(values)}, nil
++	default:
++		return Suggestion{}, fmt.Errorf("unsupported MIDI event")
++	}
++}
++
++// ClassifyValueControl distinguishes an absolute poti from a relative encoder.
++// Encoders report signed deltas centered on 0x40; potis sweep the whole range.
++func ClassifyValueControl(values []int) ctrl.ControlType {
++	if len(values) < 2 {
++		return ctrl.PotiControl
++	}
++	min, max := values[0], values[0]
++	nearCenter := 0
++	for _, v := range values {
++		if v < min {
++			min = v
++		}
++		if v > max {
++			max = v
++		}
++		if v >= 0x3c && v <= 0x44 {
++			nearCenter++
++		}
++	}
++	if nearCenter*2 >= len(values) && (max-min) <= 8 {
++		return ctrl.EncoderControl
++	}
++	return ctrl.PotiControl
++}
++
++func (s Suggestion) Mapping(mappingType ctrl.MappingType) ctrl.Mapping {
++	m := ctrl.Mapping{
++		Type:    mappingType,
++		Channel: s.Key.Channel,
++		Key:     s.Key.Key,
++	}
++	switch s.Control {
++	case ctrl.PotiControl:
++		m.Options = map[string]string{"control": "poti"}
++	case ctrl.EncoderControl:
++		m.Options = map[string]string{"control": "encoder"}
++	}
++	return m
++}
++
++// Upsert adds the mapping, replacing an existing entry with the same key+type.
++// The bool result reports whether an existing entry was replaced.
++func Upsert(config cfg.Configuration, m ctrl.Mapping) (cfg.Configuration, bool) {
++	for i, existing := range config.Mappings {
++		if existing.MidiKey() == m.MidiKey() && existing.Type == m.Type {
++			config.Mappings[i] = m
++			return config, true
++		}
++	}
++	config.Mappings = append(config.Mappings, m)
++	return config, false
++}
+diff --git a/pkg/learn/learn_test.go b/pkg/learn/learn_test.go
+new file mode 100644
+index 0000000..c7a56b1
+--- /dev/null
++++ b/pkg/learn/learn_test.go
+@@ -0,0 +1,77 @@
++package learn
++
++import (
++	"bytes"
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++
++	"github.com/ftl/midi2tci/pkg/cfg"
++	"github.com/ftl/midi2tci/pkg/ctrl"
++)
++
++func TestDetectButtonFromNoteOn(t *testing.T) {
++	s, err := Detect([]Event{{Kind: NoteOnEvent, Channel: 1, Key: 12, Value: 0x7f}})
++	assert.NoError(t, err)
++	assert.Equal(t, ctrl.ButtonControl, s.Control)
++	assert.Equal(t, ctrl.MidiKey{Channel: 1, Key: 12}, s.Key)
++}
++
++func TestDetectPitchbendUsesKeyMinusOne(t *testing.T) {
++	s, err := Detect([]Event{{Kind: PitchbendEvent, Channel: 0, Value: 0x30}})
++	assert.NoError(t, err)
++	assert.Equal(t, int8(-1), s.Key.Key)
++	assert.Equal(t, ctrl.PotiControl, s.Control)
++}
++
++func TestDetectPotiFromSweepingCC(t *testing.T) {
++	s, err := Detect([]Event{
++		{Kind: ControlChangeEvent, Channel: 0, Key: 3, Value: 0x00},
++		{Kind: ControlChangeEvent, Channel: 0, Key: 3, Value: 0x20},
++		{Kind: ControlChangeEvent, Channel: 0, Key: 3, Value: 0x55},
++		{Kind: ControlChangeEvent, Channel: 0, Key: 3, Value: 0x7f},
++	})
++	assert.NoError(t, err)
++	assert.Equal(t, ctrl.PotiControl, s.Control)
++}
++
++func TestDetectEncoderFromDeltasAroundCenter(t *testing.T) {
++	s, err := Detect([]Event{
++		{Kind: ControlChangeEvent, Channel: 1, Key: 10, Value: 0x41},
++		{Kind: ControlChangeEvent, Channel: 1, Key: 10, Value: 0x41},
++		{Kind: ControlChangeEvent, Channel: 1, Key: 10, Value: 0x3f},
++		{Kind: ControlChangeEvent, Channel: 1, Key: 10, Value: 0x42},
++	})
++	assert.NoError(t, err)
++	assert.Equal(t, ctrl.EncoderControl, s.Control)
++}
++
++func TestUpsertReplacesSameKeyAndType(t *testing.T) {
++	existing := ctrl.Mapping{Type: "drive", Channel: 0, Key: 4, Options: map[string]string{"control": "poti"}}
++	config := cfg.Configuration{Mappings: []ctrl.Mapping{existing}}
++	replacement := ctrl.Mapping{Type: "drive", Channel: 0, Key: 4, Options: map[string]string{"control": "encoder"}}
++	updated, replaced := Upsert(config, replacement)
++	assert.True(t, replaced)
++	assert.Len(t, updated.Mappings, 1)
++	assert.Equal(t, "encoder", updated.Mappings[0].Options["control"])
++}
++
++func TestUpsertAppendsNewMapping(t *testing.T) {
++	config := cfg.Configuration{}
++	m := Suggestion{Key: ctrl.MidiKey{Channel: 0, Key: 4}, Control: ctrl.PotiControl}.Mapping("drive")
++	updated, replaced := Upsert(config, m)
++	assert.False(t, replaced)
++	assert.Len(t, updated.Mappings, 1)
++}
++
++func TestConfigRoundTrip(t *testing.T) {
++	config := cfg.Configuration{TCIAddress: "localhost:40001"}
++	m := Suggestion{Key: ctrl.MidiKey{Channel: 0, Key: 4}, Control: ctrl.EncoderControl}.Mapping("drive")
++	config, _ = Upsert(config, m)
++	var buf bytes.Buffer
++	assert.NoError(t, cfg.Write(&buf, config))
++	readBack, err := cfg.Read(&buf)
++	assert.NoError(t, err)
++	assert.Len(t, readBack.Mappings, 1)
++	assert.Equal(t, m, readBack.Mappings[0])
++}

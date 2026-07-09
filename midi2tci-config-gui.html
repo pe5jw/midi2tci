@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>midi2tci Configurator v0.1.1</title>
+<style>
+:root {
+  --bg0: #0d0f11;
+  --bg1: #141618;
+  --bg2: #1c1f22;
+  --bg3: #252a2e;
+  --bg4: #2e3338;
+  --acc: #00c896;
+  --acc2: #00a07a;
+  --warn: #f0a020;
+  --danger: #e24b4a;
+  --text0: #e8eaec;
+  --text1: #9aa0a8;
+  --text2: #5a6068;
+  --border: #2e3338;
+  --font: 'JetBrains Mono', 'Fira Mono', 'Consolas', monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg0); color: var(--text0); font-family: var(--font); font-size: 13px; min-height: 100vh; }
+
+.app { display: grid; grid-template-rows: auto 1fr; height: 100vh; }
+
+header {
+  background: var(--bg1);
+  border-bottom: 1px solid var(--border);
+  padding: 0 16px;
+  display: flex; align-items: center; gap: 16px;
+  height: 48px;
+}
+.logo { color: var(--acc); font-size: 15px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; }
+.logo span { color: var(--text1); font-weight: 400; }
+.hdr-sep { flex: 1; }
+.hdr-btn {
+  background: none; border: 1px solid var(--border); color: var(--text1);
+  padding: 5px 12px; border-radius: 4px; cursor: pointer; font-family: var(--font); font-size: 12px;
+  transition: all .15s;
+}
+.hdr-btn:hover { border-color: var(--acc); color: var(--acc); }
+.hdr-btn.primary { border-color: var(--acc); color: var(--acc); }
+.hdr-btn.primary:hover { background: var(--acc); color: var(--bg0); }
+
+.main { display: grid; grid-template-columns: 260px 1fr; overflow: hidden; }
+
+.sidebar {
+  background: var(--bg1);
+  border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  overflow-y: auto;
+}
+.sidebar-section { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.sidebar-title { font-size: 10px; letter-spacing: 2px; color: var(--text2); text-transform: uppercase; padding: 0 14px 8px; }
+
+.conn-row { padding: 8px 14px; display: flex; flex-direction: column; gap: 6px; }
+.conn-row label { font-size: 11px; color: var(--text1); }
+.conn-row input {
+  background: var(--bg2); border: 1px solid var(--border); color: var(--text0);
+  padding: 6px 8px; border-radius: 4px; font-family: var(--font); font-size: 12px; width: 100%;
+}
+.conn-row input:focus { outline: none; border-color: var(--acc); }
+
+.port-row { padding: 6px 14px; display: flex; align-items: center; gap: 8px; }
+.port-row label { font-size: 11px; color: var(--text1); width: 80px; flex-shrink: 0; }
+.port-row input { background: var(--bg2); border: 1px solid var(--border); color: var(--text0); padding: 4px 6px; border-radius: 4px; font-family: var(--font); font-size: 12px; width: 60px; }
+.port-row input:focus { outline: none; border-color: var(--acc); }
+
+.sidebar-bottom { flex: 1; }
+
+.content { overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+
+.section-header {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+}
+.section-label { font-size: 11px; color: var(--text1); letter-spacing: 1px; text-transform: uppercase; }
+.section-count {
+  background: var(--bg3); color: var(--text1); font-size: 10px;
+  padding: 2px 6px; border-radius: 10px;
+}
+.add-btn {
+  margin-left: auto; background: none; border: 1px solid var(--border);
+  color: var(--acc); padding: 3px 10px; border-radius: 4px; cursor: pointer;
+  font-family: var(--font); font-size: 11px; transition: all .15s;
+}
+.add-btn:hover { background: var(--acc); color: var(--bg0); border-color: var(--acc); }
+
+.mapping-card {
+  background: var(--bg1); border: 1px solid var(--border); border-radius: 6px;
+  overflow: hidden; transition: border-color .15s;
+}
+.mapping-card:hover { border-color: var(--bg4); }
+.mapping-card.learning { border-color: var(--warn); animation: pulse .6s infinite alternate; }
+
+@keyframes pulse { from { border-color: var(--warn); } to { border-color: #f0a02055; } }
+
+.card-top {
+  display: grid; grid-template-columns: 28px 100px 80px 80px 1fr auto;
+  align-items: center; gap: 8px; padding: 10px 12px;
+  cursor: pointer;
+}
+.card-num { color: var(--text2); font-size: 11px; text-align: center; }
+.type-badge {
+  background: var(--bg3); border: 1px solid var(--border);
+  color: var(--text0); font-size: 11px; padding: 3px 6px; border-radius: 3px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.midi-key { color: var(--acc); font-size: 12px; font-weight: 700; }
+.midi-type { color: var(--text2); font-size: 11px; }
+.card-desc { color: var(--text1); font-size: 11px; truncate: ellipsis; }
+.card-actions { display: flex; gap: 4px; }
+.icon-btn {
+  background: none; border: 1px solid transparent; color: var(--text2);
+  width: 24px; height: 24px; border-radius: 3px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; font-size: 14px;
+  transition: all .12s;
+}
+.icon-btn:hover { border-color: var(--border); color: var(--text0); }
+.icon-btn.learn-btn:hover { color: var(--warn); border-color: var(--warn); }
+.icon-btn.del-btn:hover { color: var(--danger); border-color: var(--danger); }
+
+.card-body {
+  border-top: 1px solid var(--border);
+  padding: 12px;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+}
+.card-body.hidden { display: none; }
+
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 10px; color: var(--text2); text-transform: uppercase; letter-spacing: 1px; }
+.field select, .field input[type=text], .field input[type=number] {
+  background: var(--bg2); border: 1px solid var(--border); color: var(--text0);
+  padding: 5px 8px; border-radius: 4px; font-family: var(--font); font-size: 12px; width: 100%;
+  appearance: none; -webkit-appearance: none;
+}
+.field select:focus, .field input:focus { outline: none; border-color: var(--acc); }
+.field .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.field .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+
+.toggle-row { display: flex; align-items: center; gap: 8px; }
+.toggle {
+  position: relative; width: 32px; height: 18px; cursor: pointer;
+}
+.toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+.toggle-track {
+  position: absolute; inset: 0;
+  background: var(--bg3); border: 1px solid var(--border); border-radius: 9px;
+  transition: background .15s;
+}
+.toggle input:checked ~ .toggle-track { background: var(--acc2); border-color: var(--acc); }
+.toggle-thumb {
+  position: absolute; width: 12px; height: 12px;
+  background: var(--text1); border-radius: 50%;
+  top: 3px; left: 3px; transition: all .15s;
+}
+.toggle input:checked ~ .toggle-thumb { left: 17px; background: var(--acc); }
+
+.learn-banner {
+  background: #f0a02018; border: 1px solid var(--warn); border-radius: 4px;
+  padding: 8px 10px; font-size: 11px; color: var(--warn);
+  display: flex; align-items: center; gap: 8px;
+  grid-column: 1 / -1;
+}
+.learn-dot { width: 8px; height: 8px; background: var(--warn); border-radius: 50%; animation: blink .7s infinite; flex-shrink: 0; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.2} }
+
+.ver {
+  font-size: 10px; color: var(--text2);
+  background: var(--bg3); padding: 2px 6px; border-radius: 3px;
+  letter-spacing: 1px;
+}
+.midi-panel {
+  background: var(--bg2); border-radius: 4px; padding: 8px 10px;
+  font-size: 11px; color: var(--text1);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.midi-port-list {
+  display: flex; flex-direction: column; gap: 3px; max-height: 110px; overflow-y: auto;
+}
+.midi-port {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 6px; border-radius: 3px; cursor: pointer;
+  font-size: 11px;
+}
+.midi-port:hover { background: var(--bg3); }
+.midi-port .dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--text2); flex-shrink: 0;
+}
+.midi-port.active { background: var(--bg3); color: var(--acc); }
+.midi-port.active .dot { background: var(--acc); }
+.midi-port .name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.midi-port .idx { color: var(--text2); font-size: 10px; }
+.monitor {
+  background: var(--bg0); border-radius: 4px; padding: 6px 8px;
+  font-size: 10px; color: var(--text1); font-family: var(--font);
+  max-height: 100px; overflow-y: auto; line-height: 1.5;
+}
+.monitor .ev-noteon  { color: #00c896; }
+.monitor .ev-noteoff { color: #888; }
+.monitor .ev-cc      { color: #4aa0e8; }
+.monitor .ev-pb      { color: #f0a020; }
+.monitor-empty { color: var(--text2); font-style: italic; }
+.dir-toggle {
+  display: flex; gap: 4px;
+}
+.dir-btn {
+  flex: 1; background: var(--bg2); border: 1px solid var(--border); color: var(--text1);
+  padding: 6px 8px; border-radius: 4px; cursor: pointer;
+  font-family: var(--font); font-size: 11px; transition: all .15s;
+  text-align: center; white-space: nowrap;
+}
+.dir-btn:hover { border-color: var(--acc); color: var(--text0); }
+.dir-btn.active {
+  background: var(--acc2); border-color: var(--acc); color: var(--bg0); font-weight: 700;
+}
+.empty-state {
+  color: var(--text2); font-size: 12px; padding: 24px;
+  text-align: center; border: 1px dashed var(--border); border-radius: 6px;
+}
+
+.json-preview {
+  background: var(--bg1); border: 1px solid var(--border); border-radius: 6px;
+  padding: 12px;
+}
+.json-label { font-size: 10px; color: var(--text2); letter-spacing: 1px; text-transform: uppercase; margin-bottom: 8px; }
+.json-pre {
+  background: var(--bg0); border-radius: 4px; padding: 10px;
+  font-size: 11px; color: var(--text1); white-space: pre; overflow-x: auto;
+  max-height: 180px; overflow-y: auto; line-height: 1.6;
+}
+
+.toast {
+  position: fixed; bottom: 20px; right: 20px;
+  background: var(--bg3); border: 1px solid var(--acc); color: var(--acc);
+  padding: 10px 16px; border-radius: 6px; font-size: 12px;
+  opacity: 0; transform: translateY(8px); transition: all .2s;
+  pointer-events: none; z-index: 100;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+.type-group-header {
+  font-size: 10px; color: var(--text2); text-transform: uppercase; letter-spacing: 1px;
+  padding: 4px 6px;
+}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="logo">midi2tci <span>configurator</span> <span class="ver" id="appVer">v0.1.1</span></div>
+  <div class="hdr-sep"></div>
+  <button class="hdr-btn" id="midiConnBtn" onclick="toggleMidiConn()">&#x25CF; MIDI verbinden</button>
+  <button class="hdr-btn" onclick="importConfig()">&#x2B06; importeren</button>
+  <button class="hdr-btn primary" onclick="exportConfig()">&#x2B07; config.json</button>
+</header>
+
+<div class="main">
+<div class="sidebar">
+  <div class="sidebar-section">
+    <div class="sidebar-title">TCI verbinding</div>
+    <div class="conn-row">
+      <label>TCI server adres</label>
+      <input type="text" id="tciAddr" value="192.168.8.141:40001" placeholder="host:poort" oninput="updatePreview()">
+    </div>
+  </div>
+  <div class="sidebar-section">
+    <div class="sidebar-title">MIDI poort</div>
+    <div class="conn-row">
+      <div class="midi-panel">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <div class="dot" id="midiStatusDot" style="width:8px;height:8px;border-radius:50%;background:var(--text2);"></div>
+          <span id="midiStatusText">Niet verbonden</span>
+        </div>
+        <div class="midi-port-list" id="midiPortList">
+          <div class="monitor-empty" style="padding:4px 6px;">Klik 'MIDI verbinden' bovenaan</div>
+        </div>
+      </div>
+    </div>
+    <div class="port-row">
+      <label>Poortnummer</label>
+      <input type="number" id="portNum" value="0" min="0" max="15" oninput="updatePreview()">
+    </div>
+    <div class="conn-row">
+      <label>Poortnaam (optioneel)</label>
+      <input type="text" id="portName" value="" placeholder="bijv. Arduino MIDI" oninput="updatePreview()">
+    </div>
+  </div>
+  <div class="sidebar-section">
+    <div class="sidebar-title">Live MIDI monitor</div>
+    <div class="conn-row">
+      <div class="monitor" id="midiMonitor">
+        <div class="monitor-empty">Wachten op MIDI berichten...</div>
+      </div>
+      <button class="hdr-btn" style="margin-top:6px;font-size:11px;padding:4px 8px;" onclick="clearMonitor()">Wissen</button>
+    </div>
+  </div>
+  <div class="sidebar-section">
+    <div class="sidebar-title">Indicators</div>
+    <div class="port-row">
+      <label>Type</label>
+      <select id="indicators" onchange="updatePreview()" style="background:var(--bg2);border:1px solid var(--border);color:var(--text0);padding:4px 6px;border-radius:4px;font-family:var(--font);font-size:12px;flex:1;">
+        <option value="default">default</option>
+        <option value="pl-1">PL-1</option>
+      </select>
+    </div>
+  </div>
+  <div class="sidebar-bottom"></div>
+</div>
+
+<div class="content" id="content">
+  <div id="midiWarning" style="display:none;background:#f0a02018;border:1px solid var(--warn);border-radius:6px;padding:10px 14px;font-size:12px;color:var(--warn);align-items:center;gap:10px;margin-bottom:4px;">
+    <span style="font-size:16px;">&#x26A0;</span>
+    <span>MIDI is verbonden met de browser. Koppel los voordat je <strong>midi2tci.exe</strong> start -- anders geeft Windows een poort-bezet fout.
+    <button onclick="disconnectMidi()" style="margin-left:10px;background:none;border:1px solid var(--warn);color:var(--warn);padding:3px 10px;border-radius:4px;cursor:pointer;font-family:var(--font);font-size:11px;">Nu loskoppelen</button></span>
+  </div>
+  <div>
+    <div class="section-header">
+      <span class="section-label">Mappings</span>
+      <span class="section-count" id="mapCount">0</span>
+      <button class="add-btn" onclick="addMapping()">+ toevoegen</button>
+    </div>
+    <div id="mappingList"></div>
+  </div>
+
+  <div class="json-preview">
+    <div class="json-label">config.json preview</div>
+    <pre class="json-pre" id="jsonPreview"></pre>
+  </div>
+</div>
+</div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<input type="file" id="fileInput" accept=".json" style="display:none" onchange="handleFileImport(event)">
+
+<script>
+const MAPPING_TYPES = {
+  'VFO': ['vfo','sync_vfo_frequency'],
+  'TX': ['mox','tune','drive'],
+  'Filter': ['filter','filter_width'],
+  'Ontvanger': ['volume','rx_volume','rx_balance','rx_mixer','set_rx_volume','set_rx_balance','set_rx_mixer','mute','enable_rx'],
+  'Band/Mode': ['mode','filter'],
+  'RIT/XIT': ['rit','enable_rit','xit','enable_xit'],
+  'Split': ['enable_split'],
+  'CW': ['cw_speed','send_cw','stop_cw'],
+};
+
+const TYPE_CONTROLS = {
+  vfo: 'encoder',
+  sync_vfo_frequency: 'encoder',
+  drive: 'poti',
+  filter: 'encoder',
+  filter_width: 'encoder',
+  volume: 'poti',
+  rx_volume: 'poti',
+  rx_balance: 'poti',
+  rx_mixer: 'poti',
+  set_rx_volume: 'poti',
+  set_rx_balance: 'poti',
+  set_rx_mixer: 'poti',
+  rit: 'encoder',
+  xit: 'encoder',
+  cw_speed: 'encoder',
+};
+
+const BUTTON_TYPES = new Set(['mox','tune','mute','enable_rx','enable_rit','enable_xit','enable_split','send_cw','stop_cw','mode']);
+
+let mappings = [];
+let learningIdx = null;
+let openIdx = null;
+let mappingIdCounter = 0;
+
+function isButton(type) { return BUTTON_TYPES.has(type); }
+function isVFO(type) { return type === 'vfo' || type === 'sync_vfo_frequency'; }
+function needsTRX(type) { return ['mox','tune','drive','vfo','sync_vfo_frequency','rx_volume','rx_balance','rx_mixer','set_rx_volume','set_rx_balance','set_rx_mixer','rit','xit','cw_speed','enable_rit','enable_xit','enable_split','enable_rx'].includes(type); }
+function needsVFO(type) { return ['vfo','sync_vfo_frequency','rx_volume','rx_balance','rx_mixer','set_rx_volume','set_rx_balance','set_rx_mixer'].includes(type); }
+
+function defaultMapping() {
+  return {
+    _id: ++mappingIdCounter,
+    type: 'vfo',
+    channel: 0,
+    key: 0,
+    trx: 0,
+    vfo: 'VFOA',
+    trigger: 'noteon',
+    momentary: false,
+    direction: 'default',
+    step: '1',
+    speed: 'dynamic',
+    control: 'encoder',
+  };
+}
+
+function addMapping() {
+  const m = defaultMapping();
+  mappings.push(m);
+  openIdx = mappings.length - 1;
+  render();
+  updatePreview();
+}
+
+function deleteMapping(i) {
+  if (learningIdx === i) stopLearn();
+  mappings.splice(i, 1);
+  if (openIdx >= mappings.length) openIdx = null;
+  render();
+  updatePreview();
+}
+
+function toggleCard(i) {
+  openIdx = openIdx === i ? null : i;
+  render();
+}
+
+function startLearn(i) {
+  if (learningIdx !== null) stopLearn();
+  learningIdx = i;
+  render();
+  showToast('Beweeg of druk de MIDI control...');
+
+  window._midiLearnHandler = (msg) => {
+    const data = msg.data;
+    if (!data || data.length < 2) return;
+    const status = data[0];
+    const key    = data[1];
+    const value  = data[2] !== undefined ? data[2] : 0;
+
+    const ch = status & 0x0F;
+    const type = status & 0xF0;
+
+    let trigger = 'noteon';
+    let detectedKey = key;
+
+    if (type === 0x90 && value > 0) {
+      trigger = 'noteon';
+    } else if (type === 0xB0) {
+      trigger = 'cc';
+      detectedKey = key;
+    } else if (type === 0xE0) {
+      trigger = 'noteon';
+      detectedKey = -1;
+    } else {
+      return;
+    }
+
+    const m = mappings[learningIdx];
+    m.channel = ch;
+    m.key = detectedKey;
+    m.trigger = trigger;
+    stopLearn();
+    showToast(`Geleerd: ch${ch} key${detectedKey} (${trigger})`);
+    render();
+    updatePreview();
+  };
+
+  // De monitor-handler in connectMidi roept automatisch onze
+  // _midiLearnHandler aan zolang learningIdx niet null is.
+  // We hoeven dus enkel te zorgen dat MIDI verbonden is.
+  if (!window._midiAccess) {
+    connectMidi();
+    // We wachten op de eerstvolgende toestandsverandering
+  }
+}
+
+function stopLearn() {
+  learningIdx = null;
+  if (window._midiAccess) {
+    window._midiAccess.inputs.forEach(port => { port.onmidimessage = null; });
+  }
+  render();
+}
+
+function disconnectMidi() {
+  if (window._midiAccess) {
+    window._midiAccess.inputs.forEach(port => {
+      port.onmidimessage = null;
+      try { port.close(); } catch(e) {}
+    });
+    window._midiAccess.outputs.forEach(port => {
+      try { port.close(); } catch(e) {}
+    });
+    window._midiAccess = null;
+  }
+  if (learningIdx !== null) { learningIdx = null; render(); }
+  updateMidiBtn(false);
+  setStatus(false);
+  refreshPortList();
+  showToast('MIDI losgekoppeld -- je kunt nu midi2tci starten');
+}
+
+function connectMidi() {
+  if (!navigator.requestMIDIAccess) {
+    showToast('Browser ondersteunt geen WebMIDI - gebruik Chrome of Edge');
+    return;
+  }
+  navigator.requestMIDIAccess({ sysex: false }).then(access => {
+    window._midiAccess = access;
+
+    // 1. Update UI eerst zodat status zichtbaar is voor handlers binnenkomen
+    updateMidiBtn(true);
+    setStatus(true);
+
+    // 2. Hook state changes (poort aan/uit/koppel/loskoppel)
+    access.onstatechange = (e) => {
+      const portInfo = e.port.name + ' (' + e.port.type + ') ' + e.port.state;
+      logMidiEvent({kind:'state', text: portInfo});
+      // Nieuwe input poorten direct van een handler voorzien
+      if (e.port.type === 'input' && e.port.state === 'connected') {
+        attachMidiHandler(e.port);
+      }
+      refreshPortList();
+    };
+
+    // 3. Verbind ALLE bestaande input poorten met de monitor handler
+    let count = 0;
+    access.inputs.forEach(port => {
+      attachMidiHandler(port);
+      count++;
+    });
+
+    // 4. Toon poortlijst en feedback
+    refreshPortList();
+    if (count === 0) {
+      showToast('MIDI verbonden -- geen invoerpoorten gevonden');
+      logMidiEvent({kind:'state', text: 'Geen MIDI invoerpoorten gevonden'});
+    } else {
+      showToast('MIDI verbonden -- ' + count + ' invoerpoort(en)');
+      logMidiEvent({kind:'state', text: count + ' MIDI invoerpoort(en) gereed'});
+    }
+  }).catch(err => {
+    const reason = (err && err.message) ? err.message : 'onbekende fout';
+    showToast('Geen MIDI toegang: ' + reason);
+    logMidiEvent({kind:'state', text: 'Verbinden mislukt: ' + reason});
+    updateMidiBtn(false);
+    setStatus(false);
+  });
+}
+
+// Centrale plek waar elke MIDI input port een handler krijgt
+// die zowel de monitor als de eventuele learn-handler aanroept.
+function attachMidiHandler(port) {
+  port.onmidimessage = (msg) => {
+    try { monitorMsg(msg); } catch(e) { console.error(e); }
+    if (window._midiLearnHandler && learningIdx !== null) {
+      try { window._midiLearnHandler(msg); } catch(e) { console.error(e); }
+    }
+  };
+}
+
+function setStatus(connected) {
+  const dot = document.getElementById('midiStatusDot');
+  const txt = document.getElementById('midiStatusText');
+  const banner = document.getElementById('midiWarning');
+  if (dot && txt) {
+    if (connected) {
+      dot.style.background = 'var(--acc)';
+      txt.textContent = 'Verbonden';
+      txt.style.color = 'var(--acc)';
+    } else {
+      dot.style.background = 'var(--text2)';
+      txt.textContent = 'Niet verbonden';
+      txt.style.color = 'var(--text1)';
+    }
+  }
+  if (banner) {
+    banner.style.display = connected ? 'flex' : 'none';
+  }
+}
+
+function refreshPortList() {
+  const list = document.getElementById('midiPortList');
+  if (!list) return;
+  if (!window._midiAccess) {
+    list.innerHTML = '<div class="monitor-empty" style="padding:4px 6px;">Niet verbonden</div>';
+    return;
+  }
+  const selectedPort = parseInt(document.getElementById('portNum').value) || 0;
+  const items = [];
+  let idx = 0;
+  window._midiAccess.inputs.forEach(port => {
+    const active = idx === selectedPort;
+    items.push(
+      '<div class="midi-port' + (active ? ' active' : '') + '" onclick="selectMidiPort(' + idx + ')">' +
+        '<span class="dot"></span>' +
+        '<span class="idx">' + idx + '</span>' +
+        '<span class="name" title="' + escapeHTML(port.name) + '">' + escapeHTML(port.name) + '</span>' +
+      '</div>'
+    );
+    idx++;
+  });
+  if (items.length === 0) {
+    list.innerHTML = '<div class="monitor-empty" style="padding:4px 6px;">Geen MIDI invoer gevonden</div>';
+  } else {
+    list.innerHTML = items.join('');
+  }
+}
+
+function escapeHTML(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function selectMidiPort(idx) {
+  document.getElementById('portNum').value = idx;
+  // store port name too, so the config matches by name as fallback
+  if (window._midiAccess) {
+    let i = 0;
+    window._midiAccess.inputs.forEach(port => {
+      if (i === idx) { document.getElementById('portName').value = port.name; }
+      i++;
+    });
+  }
+  refreshPortList();
+  updatePreview();
+  showToast('Poort geselecteerd: ' + idx);
+}
+
+// --- Live MIDI monitor ---
+
+const MONITOR_MAX = 30;
+window._monitorLines = [];
+
+function monitorMsg(msg) {
+  const data = msg.data;
+  if (!data || data.length < 1) return;
+  const status = data[0];
+  const ch = (status & 0x0F);
+  const type = (status & 0xF0);
+  let line = null;
+  if (type === 0x90 && data[2] > 0) {
+    line = {kind:'noteon', text:'NoteOn  ch=' + ch + ' key=' + data[1] + ' vel=' + data[2]};
+  } else if (type === 0x80 || (type === 0x90 && data[2] === 0)) {
+    line = {kind:'noteoff', text:'NoteOff ch=' + ch + ' key=' + data[1]};
+  } else if (type === 0xB0) {
+    line = {kind:'cc', text:'CC      ch=' + ch + ' ctrl=' + data[1] + ' val=' + data[2]};
+  } else if (type === 0xE0) {
+    const val = (data[2] << 7) | data[1];
+    line = {kind:'pb', text:'Pitch   ch=' + ch + ' val=' + val};
+  } else {
+    return;
+  }
+  logMidiEvent(line);
+}
+
+function logMidiEvent(line) {
+  window._monitorLines.push(line);
+  if (window._monitorLines.length > MONITOR_MAX) {
+    window._monitorLines.shift();
+  }
+  renderMonitor();
+}
+
+function renderMonitor() {
+  const mon = document.getElementById('midiMonitor');
+  if (!mon) return;
+  if (window._monitorLines.length === 0) {
+    mon.innerHTML = '<div class="monitor-empty">Wachten op MIDI berichten...</div>';
+    return;
+  }
+  const map = {noteon:'ev-noteon', noteoff:'ev-noteoff', cc:'ev-cc', pb:'ev-pb', state:'ev-cc'};
+  mon.innerHTML = window._monitorLines
+    .map(l => '<div class="' + (map[l.kind] || '') + '">' + escapeHTML(l.text) + '</div>')
+    .join('');
+  mon.scrollTop = mon.scrollHeight;
+}
+
+function clearMonitor() {
+  window._monitorLines = [];
+  renderMonitor();
+}
+
+function toggleMidiConn() {
+  if (window._midiAccess) { disconnectMidi(); }
+  else { connectMidi(); }
+}
+
+function updateMidiBtn(connected) {
+  const btn = document.getElementById('midiConnBtn');
+  if (!btn) return;
+  if (connected) {
+    btn.textContent = '\u25CF MIDI loskoppelen';
+    btn.style.borderColor = 'var(--acc)';
+    btn.style.color = 'var(--acc)';
+  } else {
+    btn.textContent = '\u25CF MIDI verbinden';
+    btn.style.borderColor = '';
+    btn.style.color = '';
+  }
+}
+
+function getField(i, field) { return mappings[i][field]; }
+
+function setField(i, field, value) {
+  // Clamp trx to valid range 0-7
+  if (field === 'trx') value = Math.max(0, Math.min(7, parseInt(value) || 0));
+  mappings[i][field] = value;
+  if (field === 'type') {
+    const m = mappings[i];
+    if (isButton(m.type)) { m.control = 'button'; }
+    else if (TYPE_CONTROLS[m.type]) { m.control = TYPE_CONTROLS[m.type]; }
+  }
+  render();
+  updatePreview();
+}
+
+function typeOptions() {
+  let html = '';
+  for (const [group, types] of Object.entries(MAPPING_TYPES)) {
+    html += `<optgroup label="${group}">`;
+    for (const t of types) {
+      html += `<option value="${t}">${t}</option>`;
+    }
+    html += `</optgroup>`;
+  }
+  return html;
+}
+
+function describeMapping(m) {
+  const parts = [];
+  if (m.trx !== undefined && needsTRX(m.type)) parts.push(`TRX${m.trx}`);
+  if (needsVFO(m.type) && m.vfo) parts.push(m.vfo);
+  if (!isButton(m.type)) {
+    if (m.step && m.type === 'vfo') parts.push(`${m.step}Hz/${m.speed === 'dynamic' ? 'dyn' : 'sta'}`);
+    if (m.direction === 'reverse') parts.push('\u21BA reverse');
+  }
+  return parts.join('  /  ') || m.type;
+}
+
+function render() {
+  const list = document.getElementById('mappingList');
+  document.getElementById('mapCount').textContent = mappings.length;
+
+  if (mappings.length === 0) {
+    list.innerHTML = '<div class="empty-state">Geen mappings -- klik op + toevoegen</div>';
+    return;
+  }
+
+  list.innerHTML = mappings.map((m, i) => {
+    const isLearning = learningIdx === i;
+    const isOpen = openIdx === i;
+    const btn = isButton(m.type);
+    const vfo = isVFO(m.type);
+
+    return `
+<div class="mapping-card${isLearning ? ' learning' : ''}" style="margin-bottom:6px;">
+  <div class="card-top" onclick="toggleCard(${i})">
+    <span class="card-num">${i+1}</span>
+    <select class="type-badge" onclick="event.stopPropagation()" onchange="setField(${i},'type',this.value)">${typeOptions().replace(`value="${m.type}"`, `value="${m.type}" selected`)}</select>
+    <span class="midi-key">ch${m.channel} k${m.key}</span>
+    <span class="midi-type">${m.trigger === 'cc' ? 'CC' : 'NoteOn'}</span>
+    <span class="card-desc">${describeMapping(m)}</span>
+    <div class="card-actions">
+      <button class="icon-btn learn-btn" title="MIDI learn" onclick="event.stopPropagation();${isLearning ? 'stopLearn()' : `startLearn(${i})`}">${isLearning ? '&#x25A0;' : '&#x25CF;'}</button>
+      <button class="icon-btn del-btn" title="verwijderen" onclick="event.stopPropagation();deleteMapping(${i})">&#x2715;</button>
+    </div>
+  </div>
+  <div class="card-body${isOpen ? '' : ' hidden'}">
+    ${isLearning ? `<div class="learn-banner"><div class="learn-dot"></div>Wacht op MIDI input -- beweeg of druk een control op je controller</div>` : ''}
+
+    <div class="field">
+      <label>MIDI channel</label>
+      <input type="number" min="0" max="15" value="${m.channel}" onchange="setField(${i},'channel',+this.value)">
+    </div>
+    <div class="field">
+      <label>MIDI key / controller</label>
+      <input type="number" min="-1" max="127" value="${m.key}" onchange="setField(${i},'key',+this.value)">
+    </div>
+    <div class="field">
+      <label>Trigger type</label>
+      <select onchange="setField(${i},'trigger',this.value)">
+        <option value="noteon"${m.trigger==='noteon'?' selected':''}>NoteOn (standaard)</option>
+        <option value="cc"${m.trigger==='cc'?' selected':''}>ControlChange (CC)</option>
+      </select>
+    </div>
+    ${needsTRX(m.type) ? `
+    <div class="field">
+      <label>TRX nummer  <span style="color:var(--text2);font-size:10px;">(0 = eerste ontvanger)</span></label>
+      <input type="number" min="0" max="7" value="${Math.min(7,m.trx)}" onchange="setField(${i},'trx',+this.value)"
+             style="${m.trx > 7 ? 'border-color:var(--danger)' : ''}">
+      ${m.trx > 7 ? '<div style="color:var(--danger);font-size:10px;">Ongeldige waarde - gebruik 0 voor eerste TRX</div>' : ''}
+    </div>` : '<div></div>'}
+    ${needsVFO(m.type) ? `
+    <div class="field">
+      <label>VFO</label>
+      <select onchange="setField(${i},'vfo',this.value)">
+        <option value="VFOA"${m.vfo==='VFOA'?' selected':''}>VFOA</option>
+        <option value="VFOB"${m.vfo==='VFOB'?' selected':''}>VFOB</option>
+      </select>
+    </div>` : ''}
+    ${btn ? `
+    <div class="field">
+      <label>Gedrag</label>
+      <select onchange="setField(${i},'momentary',this.value==='true')">
+        <option value="false"${!m.momentary?' selected':''}>Toggle (aan/uit)</option>
+        <option value="true"${m.momentary?' selected':''}>Momentary (PTT)</option>
+      </select>
+    </div>` : ''}
+    ${!btn ? `
+    <div class="field">
+      <label>Control type</label>
+      <select onchange="setField(${i},'control',this.value)">
+        <option value="encoder"${m.control==='encoder'?' selected':''}>Encoder (relatief)</option>
+        <option value="poti"${m.control==='poti'?' selected':''}>Poti (absoluut)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Draairichting</label>
+      <div class="dir-toggle">
+        <button type="button" class="dir-btn ${m.direction!=='reverse'?'active':''}"
+                onclick="setField(${i},'direction','default')"
+                title="Rechtsom = frequentie omhoog">
+          &#x21BB; rechtsom = omhoog
+        </button>
+        <button type="button" class="dir-btn ${m.direction==='reverse'?'active':''}"
+                onclick="setField(${i},'direction','reverse')"
+                title="Rechtsom = frequentie omlaag">
+          &#x21BA; rechtsom = omlaag
+        </button>
+      </div>
+    </div>` : ''}
+    ${vfo ? `
+    <div class="field">
+      <label>Stapgrootte (Hz)</label>
+      <select onchange="setField(${i},'step',this.value)">
+        ${[{v:'25',l:'25 Hz'},{v:'50',l:'50 Hz'},{v:'100',l:'100 Hz'},{v:'250',l:'250 Hz'},{v:'500',l:'500 Hz'},{v:'1000',l:'1 kHz'},{v:'10000',l:'10 kHz'},{v:'100000',l:'100 kHz'}].map(s=>`<option value="${s.v}"${m.step===s.v?' selected':''}>${s.l}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field">
+      <label>Snelheidsmodus</label>
+      <select onchange="setField(${i},'speed',this.value)">
+        <option value="dynamic"${m.speed==='dynamic'?' selected':''}>Dynamisch</option>
+        <option value="static"${m.speed==='static'?' selected':''}>Statisch</option>
+      </select>
+    </div>` : ''}
+  </div>
+</div>`;
+  }).join('');
+}
+
+function buildConfig() {
+  const portNum = parseInt(document.getElementById('portNum').value) || 0;
+  const portName = document.getElementById('portName').value.trim() || null;
+  const cfg = {
+    port_number: portNum,
+    port_name: portName,
+    tci_address: document.getElementById('tciAddr').value.trim(),
+    indicators: document.getElementById('indicators').value,
+    init_sequence: [],
+    connect_sequence: [],
+    disconnect_sequence: [],
+    mappings: mappings.map(m => {
+      const btn = isButton(m.type);
+      const vfo = isVFO(m.type);
+      const out = {
+        type: m.type,
+        channel: m.channel,
+        key: m.key,
+      };
+      if (needsTRX(m.type)) out.trx = m.trx;
+      if (needsVFO(m.type)) out.vfo = m.vfo;
+
+      const opts = {};
+      if (btn) {
+        if (m.trigger !== 'noteon') opts.trigger = m.trigger;
+        if (m.momentary) opts.momentary = 'true';
+      } else {
+        opts.control = m.control || 'encoder';
+        if (m.direction !== 'default') opts.direction = m.direction;
+        if (vfo) {
+          opts.step = m.step || '1';
+          opts.speed = m.speed || 'dynamic';
+        }
+      }
+      if (Object.keys(opts).length > 0) out.options = opts;
+      return out;
+    })
+  };
+  return cfg;
+}
+
+function updatePreview() {
+  const cfg = buildConfig();
+  const json = JSON.stringify(cfg, null, 2);
+  const preview = json.length > 1200 ? json.slice(0, 1200) + '\n  ...' : json;
+  document.getElementById('jsonPreview').textContent = preview;
+}
+
+function exportConfig() {
+  const cfg = buildConfig();
+  const json = JSON.stringify(cfg, null, 4);
+  const blob = new Blob([json], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'config.json';
+  a.click();
+  showToast('config.json gedownload');
+}
+
+function importConfig() {
+  document.getElementById('fileInput').click();
+}
+
+function handleFileImport(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    try {
+      const cfg = JSON.parse(ev.target.result);
+      if (cfg.tci_address) document.getElementById('tciAddr').value = cfg.tci_address;
+      if (cfg.port_number !== undefined) document.getElementById('portNum').value = cfg.port_number;
+      if (cfg.port_name) document.getElementById('portName').value = cfg.port_name || '';
+      if (cfg.indicators) document.getElementById('indicators').value = cfg.indicators;
+      mappings = (cfg.mappings || []).map(m => {
+        const opts = m.options || {};
+        return {
+          _id: ++mappingIdCounter,
+          type: m.type || 'vfo',
+          channel: m.channel || 0,
+          key: m.key !== undefined ? m.key : 0,
+          trx: Math.max(0, Math.min(7, m.trx !== undefined ? m.trx : 0)),
+          vfo: m.vfo || 'VFOA',
+          trigger: opts.trigger || 'noteon',
+          momentary: opts.momentary === 'true' || opts.momentary === true,
+          direction: opts.direction || 'default',
+          step: opts.step || '1',
+          speed: opts.speed || 'dynamic',
+          control: opts.control || (isButton(m.type) ? 'button' : 'encoder'),
+        };
+      });
+      render();
+      updatePreview();
+      showToast(`${mappings.length} mappings geladen`);
+    } catch(err) {
+      showToast('Fout bij lezen JSON: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+}
+
+mappings = [
+  {_id:++mappingIdCounter,type:'vfo',channel:0,key:64,trx:0,vfo:'VFOA',trigger:'noteon',momentary:false,direction:'default',step:'100',speed:'dynamic',control:'encoder'},
+  {_id:++mappingIdCounter,type:'mox',channel:0,key:67,trx:0,vfo:'',trigger:'cc',momentary:true,direction:'default',step:'1',speed:'dynamic',control:'button'},
+  {_id:++mappingIdCounter,type:'volume',channel:0,key:3,trx:0,vfo:'',trigger:'cc',momentary:false,direction:'default',step:'1',speed:'dynamic',control:'poti'},
+];
+openIdx = 0;
+render();
+updatePreview();
+</script>
+</body>
+</html>

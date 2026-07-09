@@ -1,0 +1,73 @@
+diff --git a/client/notify.go b/client/notify.go
+index 5f144c8..9fde255 100644
+--- a/client/notify.go
++++ b/client/notify.go
+@@ -204,6 +204,12 @@ func (n *notifier) handleIncomingMessage(msg Message) {
+ 	case "tx_frequency":
+ 		err = n.emitTXFrequency(msg)
+ 	default:
++		// Silently ignore known ExpertSDR / Thetis meta-messages that we don't
++		// consume. They are informational streams for other clients (audio
++		// stream config, TX meters, band info) and would otherwise flood the log.
++		if isKnownIgnoredMessage(msg.Name()) {
++			break
++		}
+ 		log.Printf("unknown incoming message: %v", msg)
+ 	}
+ 	if err != nil {
+@@ -1704,11 +1710,21 @@ type TXFrequencyListener interface {
+ }
+ 
+ func (n *notifier) emitTXFrequency(msg Message) error {
+-	trx, err := msg.ToInt(0)
+-	if err != nil {
+-		return err
++	// ExpertSDR sends tx_frequency with one argument (frequency only, no trx).
++	// The TCI 1.6 spec defines two arguments (trx, frequency).
++	// We handle both formats for compatibility.
++	var trx, frequency int
++	var err error
++	if len(msg.Args()) == 1 {
++		trx = 0
++		frequency, err = msg.ToInt(0)
++	} else {
++		trx, err = msg.ToInt(0)
++		if err != nil {
++			return err
++		}
++		frequency, err = msg.ToInt(1)
+ 	}
+-	frequency, err := msg.ToInt(1)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -1793,3 +1809,29 @@ func (n *notifier) emitTXChrono(msg BinaryMessage) {
+ 		}
+ 	}
+ }
++
++// isKnownIgnoredMessage returns true for TCI messages that are known to be
++// sent by ExpertSDR or Thetis but that this library does not (yet) parse.
++// They are silently dropped so the log stays clean. Categories:
++//   - Audio stream configuration (Thetis broadcasts to all clients on connect)
++//   - TX metering (ALC, forward power, SWR)
++//   - Extended frequency info (tx_frequency_thetis carries band name)
++func isKnownIgnoredMessage(name string) bool {
++	switch name {
++	case
++		// Audio stream config (Thetis)
++		"audio_stream_sample_type",
++		"audio_stream_channels",
++		"audio_stream_samples",
++		"tx_stream_audio_buffering",
++		// TX metering
++		"tx_alc",
++		"tx_forward_power",
++		"swr",
++		// Thetis-specific frequency stream (also comes via tx_frequency)
++		"tx_frequency_thetis":
++		return true
++	}
++	return false
++}
++
